@@ -98,9 +98,11 @@ export default function DriveExplorer({
   // Recreate the map only when the drive itself changes (not on every re-render with a new array).
   const trackKey = points.length ? `${points.length}:${points[0].t}:${points[points.length - 1].t}` : "";
   const pointsRef = useRef(points);
+  const coloredRef = useRef(colored.geojson);
   useEffect(() => {
     pointsRef.current = points; // effects run in order: this one runs before the map effect below
-  }, [points]);
+    coloredRef.current = colored.geojson;
+  }, [points, colored]);
 
   // Create the map once per drive.
   useEffect(() => {
@@ -114,7 +116,9 @@ export default function DriveExplorer({
     );
     map.fitBounds(bounds, { padding: 48, duration: 0, maxZoom: 16 });
     map.on("load", () => {
-      map.addSource("segments", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+      // Start with the real track: an empty source followed by an immediate setData could race the
+      // worker and leave the line undrawn until the next zoom.
+      map.addSource("segments", { type: "geojson", data: coloredRef.current });
       map.addSource("hover", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
       map.addLayer({
         id: "segments-casing",
@@ -169,7 +173,9 @@ export default function DriveExplorer({
 
   useEffect(() => {
     const src = ready ? (mapRef.current?.getSource("segments") as GeoJSONSource | undefined) : undefined;
-    src?.setData(colored.geojson);
+    if (!src) return;
+    src.setData(colored.geojson);
+    mapRef.current?.triggerRepaint();
   }, [ready, colored]);
 
   useEffect(() => {
