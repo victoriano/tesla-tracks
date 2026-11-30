@@ -47,28 +47,33 @@ const SERIES: Series[] = [
   { key: "soc", label: "Battery", unit: "%", digits: 1, color: "#34d399", map: "drain" },
 ];
 
+/**
+ * Colored route as a few long lines instead of one tiny line per sample: at low zoom the map
+ * drops features shorter than a pixel, which left long drives with only a few visible pieces.
+ * Consecutive samples with the same color bucket are merged into one line.
+ */
+const BUCKETS = 24;
 function segmentsGeoJSON(points: TrackPoint[], values: (number | null)[]) {
   const [lo, hi] = robustRange(values);
   const norm = (v: number | null) => (v === null ? 0 : Math.min(1, Math.max(0, (v - lo) / (hi - lo || 1))));
-  const features = [];
+  const features: { type: "Feature"; properties: { v: number }; geometry: { type: "LineString"; coordinates: number[][] } }[] = [];
+  let run: number[][] = [];
+  let bucket = -1;
   for (let i = 1; i < points.length; i++) {
     const a = points[i - 1];
     const b = points[i];
     const va = values[i - 1];
     const vb = values[i];
     const v = va !== null && vb !== null ? (va + vb) / 2 : (vb ?? va);
-    features.push({
-      type: "Feature" as const,
-      properties: { v: norm(v) },
-      geometry: {
-        type: "LineString" as const,
-        coordinates: [
-          [a.lon, a.lat],
-          [b.lon, b.lat],
-        ],
-      },
-    });
+    const k = Math.round(norm(v) * BUCKETS);
+    if (k !== bucket || run.length >= 200) {
+      if (run.length > 1) features.push({ type: "Feature", properties: { v: bucket / BUCKETS }, geometry: { type: "LineString", coordinates: run } });
+      run = [[a.lon, a.lat]];
+      bucket = k;
+    }
+    run.push([b.lon, b.lat]);
   }
+  if (run.length > 1) features.push({ type: "Feature", properties: { v: bucket / BUCKETS }, geometry: { type: "LineString", coordinates: run } });
   return { geojson: { type: "FeatureCollection" as const, features }, range: [lo, hi] as [number, number] };
 }
 
@@ -118,7 +123,7 @@ export default function DriveExplorer({
     map.on("load", () => {
       // Start with the real track: an empty source followed by an immediate setData could race the
       // worker and leave the line undrawn until the next zoom.
-      map.addSource("segments", { type: "geojson", data: coloredRef.current });
+      map.addSource("segments", { type: "geojson", data: coloredRef.current, tolerance: 0.1 });
       map.addSource("hover", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
       map.addLayer({
         id: "segments-casing",
