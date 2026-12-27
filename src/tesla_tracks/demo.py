@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 from importlib import resources
 from pathlib import Path
 
+from . import charging
 from .storage import RawWriter
 
 VIN = "DEMO0000000000000"
@@ -38,8 +39,26 @@ STEP_S = 3.0  # telemetry sample period in the simulation
 
 # Two fictional drivers with different habits, so the driver comparison has something to show.
 STYLES = {
-    "Alex": {"accel": 2.7, "hwy_accel": 1.0, "decel": 3.3, "pace": 1.07, "smooth": 0.3, "regen": 0.55, "lat": 3.8},
-    "Sam": {"accel": 1.5, "hwy_accel": 0.4, "decel": 1.9, "pace": 0.97, "smooth": 0.1, "regen": 0.65, "lat": 1.1},
+    "Alex": {
+        "accel": 2.7,
+        "hwy_accel": 1.0,
+        "decel": 3.3,
+        "pace": 1.07,
+        "smooth": 0.3,
+        "regen": 0.55,
+        "lat": 3.8,
+        "autopilot": 0.3,
+    },
+    "Sam": {
+        "accel": 1.5,
+        "hwy_accel": 0.4,
+        "decel": 1.9,
+        "pace": 0.97,
+        "smooth": 0.1,
+        "regen": 0.65,
+        "lat": 1.1,
+        "autopilot": 0.8,
+    },
 }
 MAX_ACCEL = 1.8  # m/s²
 MAX_DECEL = 2.5
@@ -81,6 +100,7 @@ class Car:
         # cold tire pressures at 20 °C (bar); the rear right one has a slow leak
         self.tires = {"Fl": 2.9, "Fr": 2.9, "Rl": 2.88, "Rr": 2.9}
         self.sentry = False
+        self.sessions: list[dict] = []  # Supercharger history, as the Fleet API returns it
 
     def idle(self, t0: datetime, t1: datetime) -> None:
         """Parked: the battery slowly drains (a lot faster with Sentry Mode on), reported hourly."""
@@ -133,6 +153,8 @@ class Car:
         traffic = self.rnd.uniform(0.88, 1.15)  # how free-flowing the roads are today
         wave = traffic
         cruise = 0.0
+        uses_ap = self.rnd.random() < st.get("autopilot", 0.5)  # engages Autopilot on fast roads today?
+        set_speed = 0.0
         last_heading = round(_bearing(pts[0], pts[min(1, len(pts) - 1)]), 0)
         self.emit(t, Gear="D", SentryMode="Off", Locked=1.0, OutsideTemp=round(outside_c, 1), InsideTemp=21.0)
         self.emit_tires(t, outside_c)
@@ -181,6 +203,10 @@ class Car:
             s = min(total, s + ds)
             v = v_new
             elapsed += STEP_S
+            want = round(seg_speed * 3.6 / 5) * 5 if uses_ap and not urban and v * 3.6 > 55 else 0.0
+            if want != set_speed and (want == 0.0 or self.rnd.random() < 0.15):  # engaging takes a moment
+                set_speed = want
+                self.emit(t, CruiseSetSpeed=float(set_speed))
             if elapsed in tire_marks:
                 self.emit_tires(t, outside_c, warm=tire_marks[elapsed])
             t += timedelta(seconds=STEP_S)
@@ -205,7 +231,7 @@ class Car:
                 **{"Location.latitude": round(lat, 6), "Location.longitude": round(lon, 6)},
             )
         t += timedelta(seconds=4)
-        self.emit(t, VehicleSpeed=0.0, Gear="P")
+        self.emit(t, VehicleSpeed=0.0, Gear="P", CruiseSetSpeed=0.0)
         # parked away from home: lock and arm Sentry Mode
         away = route.get("to") != "home"
         self.emit(t + timedelta(seconds=40), Locked=1.0, SentryMode="Armed" if away else "Off")
@@ -214,6 +240,7 @@ class Car:
 
     # -- charging -----------------------------------------------------------------------------
     def charge(self, t: datetime, dc: bool, target_soc: float) -> datetime:
+        start = t
         self.emit(t, DetailedChargeState="Charging", FastChargerPresent=1.0 if dc else 0.0,
                   **{"Location.latitude": round(self.lat, 6), "Location.longitude": round(self.lon, 6)})  # fmt: skip
         if dc:
@@ -238,7 +265,24 @@ class Car:
             self.emit(t, **fields)
         t += timedelta(minutes=1)
         self.emit(t, DetailedChargeState="Complete", **{"DCChargingPower" if dc else "ACChargingPower": 0.0})
+        if dc:
+            self.supercharger_session(start, t, added)
         return t
+
+    def supercharger_session(self, start: datetime, end: datetime, kwh: float) -> None:
+        """What the Fleet API charging history would report for it (some sessions free with credits)."""
+        rate = round(self.rnd.uniform(0.42, 0.55), 2)
+        credit = min(kwh, self.rnd.choice([0, 0, 0, 20, 40]))
+        paid = round((kwh - credit) * rate, 2)
+        pricing = "PAYMENT" if not credit else "CREDIT" if credit >= kwh else "CREDIT_PARTIAL_PAYMENT"
+        fee = {"feeType": "CHARGING", "currencyCode": "USD", "pricingType": pricing, "rateBase": rate,
+               "usageBase": round(kwh, 2), "totalDue": paid, "netDue": round(paid / 1.0875, 2), "uom": "kwh",
+               "isPaid": True}  # fmt: skip
+        self.sessions.append({
+            "sessionId": len(self.sessions) + 1, "vin": VIN, "siteLocationName": "Demo City, CA - Supercharger",
+            "countryCode": "US", "chargeStartDateTime": start.isoformat(), "chargeStopDateTime": end.isoformat(),
+            "fees": [fee],
+        })  # fmt: skip
 
 
 def _plan_day(rnd: random.Random, day: datetime) -> list[tuple[str, str, int]]:
@@ -316,6 +360,7 @@ def generate(data_dir: Path, days: int = 30, seed: int = 7) -> int:
     ann = data_dir / "annotations"
     ann.mkdir(parents=True, exist_ok=True)
     (ann / "drivers.json").write_text(json.dumps(drivers, indent=1))
+    charging.write(data_dir / "derived", car.sessions)
     writer.add("telemetry", car.rows)
     total += len(car.rows)
     writer.close()

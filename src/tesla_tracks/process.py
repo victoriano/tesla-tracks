@@ -10,6 +10,11 @@ Drive detection
     end     = the moment it stopped moving, once it has stayed stopped for PARK_END
               (shorter stops, e.g. traffic lights or dropping someone off, stay in the same drive),
               or the last moving moment if the stream goes silent for more than GAP.
+Assisted driving
+    on      = CruiseSetSpeed > 0: the car only has a set speed while Traffic-Aware Cruise Control,
+              Autosteer or FSD (Supervised) is engaged, and reports 0 as soon as it is disengaged.
+              The three cannot be told apart from it; SelfDrivingMilesSinceReset (newer firmware)
+              counts FSD (Supervised) miles only.
 Charge detection
     start   = DetailedChargeState becomes Starting/Charging
     end     = it becomes Complete/Stopped/Disconnected/NoPower, or the stream goes silent for CHARGE_GAP.
@@ -68,6 +73,8 @@ FIELDS = [
     "FastChargerPresent",
     "FastChargerType",
     "ChargeLimitSoc",
+    "CruiseSetSpeed",
+    "SelfDrivingMilesSinceReset",
     "TpmsPressureFl",
     "TpmsPressureFr",
     "TpmsPressureRl",
@@ -117,6 +124,9 @@ DRIVE_SCHEMA = pa.schema(
         ("regen_kwh", pa.float64()),
         ("fast_min", pa.float64()),
         ("moving_min", pa.float64()),
+        ("autopilot_km", pa.float64()),  # distance with cruise / Autosteer / FSD engaged
+        ("autopilot_min", pa.float64()),
+        ("fsd_km", pa.float64()),  # FSD (Supervised) only, from SelfDrivingMilesSinceReset (None if not sent)
     ]
 )
 CHARGE_SCHEMA = pa.schema(
@@ -175,6 +185,7 @@ POSITION_SCHEMA = pa.schema(
         ("soc", pa.float64()),
         ("odometer_km", pa.float64()),
         ("outside_temp_c", pa.float64()),
+        ("autopilot", pa.bool_()),
     ]
 )
 
@@ -209,6 +220,10 @@ def _power_kw(s: dict):
     return None if v is None or i is None else -v * i / 1000.0
 
 
+def _assisted(s: dict) -> bool:
+    return (_num(s.get("CruiseSetSpeed")) or 0.0) > 0
+
+
 def _is_moving(s: dict) -> bool:
     return s.get("Gear") in MOVING_GEARS or (_num(s.get("VehicleSpeed")) or 0.0) > 0.5
 
@@ -236,6 +251,11 @@ class _Drive:
     regen_kwh: float = 0.0
     fast_s: float = 0.0
     moving_s: float = 0.0
+    ap_km: float = 0.0
+    ap_s: float = 0.0
+    fsd_prev: float | None = None  # last SelfDrivingMilesSinceReset value
+    fsd_miles: float | None = None
+    last_assisted: bool = False
 
 
 @dataclass
@@ -312,6 +332,9 @@ class Tracker:
                 "regen_kwh": round(d.regen_kwh, 3),
                 "fast_min": round(d.fast_s / 60, 2),
                 "moving_min": round(d.moving_s / 60, 2),
+                "autopilot_km": round(d.ap_km, 3),
+                "autopilot_min": round(d.ap_s / 60, 2),
+                "fsd_km": round(d.fsd_miles * MILES_TO_KM, 3) if d.fsd_miles is not None else None,
             }
         )
         if not in_progress:
@@ -337,6 +360,8 @@ class Tracker:
                         d.fast_s += dt
                     if v > 0.5:
                         d.moving_s += dt
+                        if _assisted(s):
+                            d.ap_s += dt
             d.prev_speed = (ts, v)
         if "GpsHeading" in updates and _num(s.get("GpsHeading")) is not None:
             v = (_num(s.get("VehicleSpeed")) or 0.0) * SPEED_TO_KMH / 3.6
@@ -363,6 +388,13 @@ class Tracker:
 
     def _track_drive_point(self, ts: datetime) -> None:
         s, d = self.state, self.drive
+        fsd = _num(s.get("SelfDrivingMilesSinceReset"))
+        if fsd is not None:
+            if d.fsd_prev is not None and fsd >= d.fsd_prev:  # a drop means the trip meter was reset
+                d.fsd_miles = (d.fsd_miles or 0.0) + fsd - d.fsd_prev
+            elif d.fsd_miles is None:
+                d.fsd_miles = 0.0
+            d.fsd_prev = fsd
         speed = _scaled(_num(s.get("VehicleSpeed")), SPEED_TO_KMH)
         if speed is not None:
             d.max_speed = max(d.max_speed, speed)
@@ -372,7 +404,11 @@ class Tracker:
         if lat is None or lon is None:
             return
         if d.last_latlon and d.last_latlon != (lat, lon):
-            d.path_km += haversine_km(*d.last_latlon, lat, lon)
+            step = haversine_km(*d.last_latlon, lat, lon)
+            d.path_km += step
+            if d.last_assisted:
+                d.ap_km += step
+        d.last_assisted = _assisted(s)
         d.last_latlon = (lat, lon)
         self.positions.append(
             {
@@ -387,6 +423,7 @@ class Tracker:
                 "soc": _soc(s),
                 "odometer_km": _scaled(_num(s.get("Odometer")), ODOMETER_TO_KM),
                 "outside_temp_c": _num(s.get("OutsideTemp")),
+                "autopilot": _assisted(s),
             }
         )
 
@@ -455,6 +492,7 @@ class Tracker:
                 # Motion fields are only sent on change; after a silence they are stale.
                 self.state.pop("Gear", None)
                 self.state.pop("VehicleSpeed", None)
+                self.state.pop("CruiseSetSpeed", None)
 
         if self.drive and self.park_since and ts - self.park_since >= PARK_END:
             self._close_drive(self.park_since, self.park_state)

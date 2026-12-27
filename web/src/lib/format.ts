@@ -32,3 +32,14 @@ export function duration(minutes: unknown): string {
 export const TIMEZONE = TZ;
 export const LOCALE_CODE = LOCALE;
 export const CURRENCY = process.env.TT_CURRENCY || "EUR";
+
+export function money(v: unknown, currency: string | null = CURRENCY, digits = 2): string {
+  const n = num(v);
+  if (n === null || Number.isNaN(n)) return "—";
+  return n.toLocaleString(LOCALE, {
+    style: "currency",
+    currency: currency || CURRENCY,
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  });
+}

@@ -7,15 +7,25 @@ export type TrackPoint = {
   speed: number | null; // km/h
   power: number | null; // kW, negative = regen
   soc: number | null; // %
+  ap?: boolean | null; // cruise / Autosteer / FSD engaged
 };
 
-export type MetricKey = "speed" | "power" | "drain";
+export type MetricKey = "speed" | "power" | "drain" | "autopilot";
 
 export const METRICS: Record<MetricKey, { label: string; unit: string; digits: number; color: string }> = {
   speed: { label: "Speed", unit: "km/h", digits: 0, color: "#38bdf8" },
   power: { label: "Power", unit: "kW", digits: 1, color: "#fbbf24" },
   drain: { label: "Battery drain", unit: "%/km", digits: 2, color: "#34d399" },
+  autopilot: { label: "Autopilot", unit: "", digits: 0, color: "#a78bfa" },
 };
+
+/** Map colour for stretches with / without assisted driving. */
+export const AP_ON = "#a78bfa";
+export const AP_OFF = "#71717a";
+
+export function hasAutopilot(points: TrackPoint[]): boolean {
+  return points.some((p) => p.ap);
+}
 
 const R = 6371.0088;
 export function haversineKm(a: TrackPoint, b: TrackPoint): number {
@@ -58,6 +68,7 @@ export function metricValues(points: TrackPoint[]): Record<MetricKey, (number | 
     speed: points.map((p) => p.speed),
     power: points.map((p) => p.power),
     drain: batteryDrain(points),
+    autopilot: points.map((p) => (p.ap === null || p.ap === undefined ? null : p.ap ? 1 : 0)),
   };
 }
 

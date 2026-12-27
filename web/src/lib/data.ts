@@ -22,6 +22,9 @@ export type Drive = {
   end_lon: number | null;
   start_odometer_km: number | null;
   end_odometer_km: number | null;
+  autopilot_km?: number | null; // cruise / Autosteer / FSD engaged
+  autopilot_min?: number | null;
+  fsd_km?: number | null; // FSD (Supervised) only, when the car reports it
 };
 
 export type Charge = {
@@ -38,6 +41,14 @@ export type Charge = {
   max_power_kw: number | null;
   lat: number | null;
   lon: number | null;
+  // Supercharger session billed by Tesla (Fleet API charging history), when one matches
+  site: string | null;
+  cost: number | null; // paid, VAT included
+  list_cost: number | null; // value at the posted rate, before free credits
+  price_per_kwh: number | null;
+  billed_kwh: number | null;
+  currency: string | null;
+  pricing: string | null;
 };
 
 const DRIVE_COLS = `* EXCLUDE (start_ts, end_ts), epoch_ms(start_ts) AS start_ms, epoch_ms(end_ts) AS end_ms`;
@@ -62,13 +73,14 @@ export type Position = {
   speed_kmh: number | null;
   power_kw: number | null;
   soc: number | null;
+  autopilot: boolean | null;
 };
 
 export async function positions(driveId: string): Promise<Position[]> {
   const t = table("positions");
   if (!t) return [];
   return query<Position>(
-    `SELECT epoch_ms(ts) AS ms, lat, lon, speed_kmh, power_kw, soc FROM '${t}' WHERE drive_id = $id ORDER BY ts`,
+    `SELECT epoch_ms(ts) AS ms, lat, lon, speed_kmh, power_kw, soc, autopilot FROM '${t}' WHERE drive_id = $id ORDER BY ts`,
     { id: driveId },
   );
 }
@@ -87,12 +99,45 @@ export async function recentRoutes(days = 30): Promise<{ id: string; coords: [nu
   return rows.map((r) => ({ id: r.drive_id, coords: JSON.parse(r.coords) }));
 }
 
+/**
+ * Charging sessions seen in telemetry, joined with the Supercharger session Tesla billed for them
+ * (closest start within 15 min). Billed sessions the telemetry missed are added as their own rows.
+ */
 export async function charges(limit = 500): Promise<Charge[]> {
   const t = table("charges");
-  if (!t) return [];
+  const s = table("supercharger_sessions");
+  if (!t && !s) return [];
+  const c = t ? `'${t}'` : `(SELECT NULL::VARCHAR AS charge_id, NULL::VARCHAR AS vin, NULL::TIMESTAMPTZ AS start_ts,
+      NULL::TIMESTAMPTZ AS end_ts, false AS in_progress, NULL::DOUBLE AS duration_min, NULL::DOUBLE AS lat,
+      NULL::DOUBLE AS lon, NULL::VARCHAR AS charger, NULL::VARCHAR AS fast_charger_type, NULL::DOUBLE AS start_soc,
+      NULL::DOUBLE AS end_soc, NULL::DOUBLE AS energy_added_kwh, NULL::DOUBLE AS max_power_kw, NULL::VARCHAR AS end_state
+      WHERE false)`;
+  if (!s) {
+    return query<Charge>(
+      `SELECT * EXCLUDE (start_ts, end_ts), epoch_ms(start_ts) AS start_ms, epoch_ms(end_ts) AS end_ms,
+              NULL AS site, NULL AS cost, NULL AS list_cost, NULL AS price_per_kwh, NULL AS billed_kwh,
+              NULL AS currency, NULL AS pricing
+       FROM ${c} ORDER BY start_ts DESC LIMIT ${Number(limit)}`,
+    );
+  }
   return query<Charge>(
-    `SELECT * EXCLUDE (start_ts, end_ts), epoch_ms(start_ts) AS start_ms, epoch_ms(end_ts) AS end_ms
-     FROM '${t}' ORDER BY start_ts DESC LIMIT ${Number(limit)}`,
+    `WITH c AS (SELECT * FROM ${c}), s AS (SELECT * FROM '${s}'),
+     m AS (
+       SELECT c.charge_id, s.session_id FROM c JOIN s
+         ON c.vin = s.vin AND s.start_ts - INTERVAL 15 MINUTE <= c.end_ts AND s.end_ts + INTERVAL 15 MINUTE >= c.start_ts
+       QUALIFY row_number() OVER (PARTITION BY s.session_id ORDER BY abs(epoch(c.start_ts) - epoch(s.start_ts))) = 1),
+     rows AS (
+       SELECT c.charge_id, c.start_ts, c.end_ts, c.in_progress, c.duration_min, c.charger, c.fast_charger_type,
+              c.start_soc, c.end_soc, c.energy_added_kwh, c.max_power_kw, c.lat, c.lon,
+              s.site, s.cost, s.list_cost, s.price_per_kwh, s.energy_kwh AS billed_kwh, s.currency, s.pricing
+       FROM c LEFT JOIN m USING (charge_id) LEFT JOIN s USING (session_id)
+       UNION ALL
+       SELECT 'sc-' || s.session_id, s.start_ts, s.end_ts, false, epoch(s.end_ts - s.start_ts) / 60, 'DC', 'Supercharger',
+              NULL, NULL, NULL, NULL, NULL, NULL,
+              s.site, s.cost, s.list_cost, s.price_per_kwh, s.energy_kwh, s.currency, s.pricing
+       FROM s WHERE s.session_id NOT IN (SELECT session_id FROM m))
+     SELECT * EXCLUDE (start_ts, end_ts), epoch_ms(start_ts) AS start_ms, epoch_ms(end_ts) AS end_ms
+     FROM rows ORDER BY start_ts DESC LIMIT ${Number(limit)}`,
   );
 }
 

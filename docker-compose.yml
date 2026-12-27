@@ -22,8 +22,10 @@ services:
     environment:
       TT_DATA_DIR: /data
       TT_ZMQ_ENDPOINT: tcp://fleet-telemetry:5284
+      TT_SECRETS_DIR: /secrets  # Fleet API tokens, to fetch Supercharger prices
     volumes:
       - ./data:/data
+      - ./secrets:/secrets
     depends_on: [fleet-telemetry]
     restart: unless-stopped
 

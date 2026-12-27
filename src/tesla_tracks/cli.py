@@ -162,6 +162,14 @@ def process_cmd() -> None:
     _print(process.run(_settings().data_dir))
 
 
+@app.command("charging-history")
+def charging_history() -> None:
+    """Download Supercharger sessions and their price from the Fleet API."""
+    from . import charging
+
+    typer.echo(f"{charging.sync(_settings())} Supercharger sessions")
+
+
 @app.command()
 def compact() -> None:
     """Merge small raw Parquet files per day."""

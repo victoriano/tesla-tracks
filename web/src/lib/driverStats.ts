@@ -16,6 +16,7 @@ type DriveRow = {
   regen_kwh: number | null;
   fast_min: number | null;
   moving_min: number | null;
+  autopilot_km?: number | null;
 };
 
 export type DriverStats = {
@@ -33,6 +34,7 @@ export type DriverStats = {
   sharpTurns100: number | null;
   regenShare: number | null; // energy recovered / energy used for traction
   fastShare: number | null; // share of moving time above 120 km/h
+  apShare: number | null; // share of distance with cruise / Autosteer / FSD engaged
   score: number | null;
   parts: { smooth: number; efficient: number; anticipation: number; calm: number } | null;
   tips: { good: boolean; text: string }[];
@@ -78,7 +80,8 @@ export async function driverStats(days: number | null): Promise<{ drivers: Drive
   try {
     rows = await query<DriveRow>(
       `SELECT drive_id, distance_km, duration_min, energy_kwh, avg_speed_kmh, avg_outside_temp_c,
-              harsh_accel, harsh_brake, sharp_turns, traction_kwh, regen_kwh, fast_min, moving_min
+              harsh_accel, harsh_brake, sharp_turns, traction_kwh, regen_kwh, fast_min, moving_min,
+              COLUMNS('^autopilot_km$')
        FROM '${t}' ${where}`,
     );
   } catch {
@@ -134,6 +137,9 @@ export async function driverStats(days: number | null): Promise<{ drivers: Drive
       sharpTurns100: per100((r) => r.sharp_turns ?? 0),
       regenShare: traction > 0.2 ? styled.reduce((s, r) => s + (r.regen_kwh ?? 0), 0) / traction : null,
       fastShare: moving > 5 ? styled.reduce((s, r) => s + (r.fast_min ?? 0), 0) / moving : null,
+      apShare: ds.some((r) => r.autopilot_km !== undefined && r.autopilot_km !== null)
+        ? ds.reduce((s, r) => s + (r.autopilot_km ?? 0), 0) / Math.max(1e-9, km)
+        : null,
       score: null,
       parts: null,
       tips: [],

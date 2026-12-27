@@ -1,15 +1,38 @@
 import { connection } from "next/server";
 import { Badge, Empty, Stat } from "@/components/ui";
 import { charges } from "@/lib/data";
-import { dateTime, duration, fmt, num } from "@/lib/format";
+import type { Charge } from "@/lib/data";
+import { dateTime, duration, fmt, money, num } from "@/lib/format";
+
+/**
+ * Energy put in. The car's own session counter, unless Tesla billed clearly more (the stream can
+ * miss most of a session, e.g. when the car was asleep at the start), then Tesla's billed kWh.
+ */
+function added(c: Charge): { kwh: number | null; billed: boolean } {
+  const car = num(c.energy_added_kwh);
+  const billed = num(c.billed_kwh);
+  if (billed !== null && (car === null || car < billed * 0.8)) return { kwh: billed, billed: true };
+  return { kwh: car, billed: false };
+}
+
+const PRICING: Record<string, string> = {
+  CREDIT: "free (credits)",
+  CREDIT_PARTIAL_PAYMENT: "part credits",
+  NO_CHARGE: "free",
+};
 
 export default async function ChargesPage() {
   await connection();
   const rows = await charges(1000);
   if (!rows.length) return <Empty>No charging sessions yet.</Empty>;
 
-  const total = rows.reduce((s, c) => s + (num(c.energy_added_kwh) ?? 0), 0);
-  const dcShare = rows.filter((c) => c.charger === "DC").reduce((s, c) => s + (num(c.energy_added_kwh) ?? 0), 0);
+  const total = rows.reduce((s, c) => s + (added(c).kwh ?? 0), 0);
+  const dcShare = rows.filter((c) => c.charger === "DC").reduce((s, c) => s + (added(c).kwh ?? 0), 0);
+  const billed = rows.filter((c) => c.cost !== null);
+  const currency = billed[0]?.currency ?? null;
+  const paid = billed.reduce((s, c) => s + (num(c.cost) ?? 0), 0);
+  const value = billed.reduce((s, c) => s + (num(c.list_cost) ?? 0), 0);
+  const paidKwh = billed.reduce((s, c) => s + (num(c.cost) ? (num(c.billed_kwh) ?? 0) : 0), 0);
 
   return (
     <div className="space-y-6">
@@ -17,6 +40,19 @@ export default async function ChargesPage() {
         <Stat label="Sessions" value={rows.length} />
         <Stat label="Energy added" value={fmt(total, 0, "kWh")} />
         <Stat label="Fast charging share" value={fmt(total ? (dcShare / total) * 100 : null, 0, "%")} />
+        {billed.length ? (
+          <Stat
+            label="Paid at Superchargers"
+            value={money(paid, currency)}
+            hint={
+              value > paid
+                ? `${money(value - paid, currency)} covered by credits · ${billed.length} sessions`
+                : paidKwh
+                  ? `${money(paid / paidKwh, currency, 3)}/kWh on average`
+                  : `${billed.length} sessions`
+            }
+          />
+        ) : null}
       </div>
       <div className="overflow-x-auto rounded-xl border border-zinc-800">
         <table className="w-full text-sm">
@@ -28,6 +64,7 @@ export default async function ChargesPage() {
               <th className="px-4 py-3 text-right">Battery</th>
               <th className="px-4 py-3 text-right">Added</th>
               <th className="px-4 py-3 text-right">Max power</th>
+              <th className="px-4 py-3 text-right">Cost</th>
               <th className="px-4 py-3">Location</th>
             </tr>
           </thead>
@@ -45,9 +82,37 @@ export default async function ChargesPage() {
                 <td className="px-4 py-2.5 text-right text-zinc-400">
                   {fmt(c.start_soc, 0)}→{fmt(c.end_soc, 0, "%")}
                 </td>
-                <td className="px-4 py-2.5 text-right">{fmt(c.energy_added_kwh, 1, "kWh")}</td>
+                <td className="px-4 py-2.5 text-right" title={added(c).billed ? "Energy billed by Tesla" : undefined}>
+                  {fmt(added(c).kwh, 1, "kWh")}
+                  {added(c).billed ? <span className="ml-1 text-[10px] text-zinc-500">billed</span> : null}
+                </td>
                 <td className="px-4 py-2.5 text-right text-zinc-400">{fmt(c.max_power_kw, 0, "kW")}</td>
+                <td
+                  className="px-4 py-2.5 text-right tabular-nums"
+                  title={
+                    c.cost !== null
+                      ? `${fmt(c.billed_kwh, 2, "kWh")} at ${money(c.price_per_kwh, c.currency, 2)}/kWh = ${money(c.list_cost, c.currency)}`
+                      : "Tesla only reports prices of Supercharger sessions"
+                  }
+                >
+                  {c.cost !== null ? (
+                    <>
+                      {money(c.cost, c.currency)}
+                      {c.pricing && PRICING[c.pricing] ? (
+                        <div className="text-[11px] text-emerald-400/80">
+                          {PRICING[c.pricing]}
+                          {num(c.list_cost) && num(c.list_cost)! > num(c.cost)! ? ` · was ${money(c.list_cost, c.currency)}` : ""}
+                        </div>
+                      ) : (
+                        <div className="text-[11px] text-zinc-500">{money(c.price_per_kwh, c.currency, 2)}/kWh</div>
+                      )}
+                    </>
+                  ) : (
+                    <span className="text-zinc-600">—</span>
+                  )}
+                </td>
                 <td className="px-4 py-2.5 text-zinc-500">
+                  {c.site ? <div className="text-zinc-300">{c.site}</div> : null}
                   {c.lat !== null && c.lon !== null ? (
                     <a
                       className="hover:text-zinc-300"
@@ -57,7 +122,7 @@ export default async function ChargesPage() {
                     >
                       {fmt(c.lat, 4)}, {fmt(c.lon, 4)}
                     </a>
-                  ) : (
+                  ) : c.site ? null : (
                     "—"
                   )}
                 </td>

@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 
 import zmq
 
-from . import process
+from . import charging, process
 from .decode import decode_message
 from .objectstore import Mirror
 from .settings import Settings
@@ -24,6 +24,7 @@ def run(settings: Settings) -> None:
     mirror = Mirror.from_env(settings.data_dir)
     stop = threading.Event()
     dirty = threading.Event()  # new raw data since the last processing run
+    chargers = charging.Poller(settings)
 
     def housekeeping() -> None:
         last_process = last_compact_day = 0.0
@@ -42,6 +43,10 @@ def run(settings: Settings) -> None:
                     if compact(settings.raw_dir, keep_today=today):
                         log.info("compacted raw files")
                     last_compact_day = now
+                try:
+                    chargers.tick()
+                except Exception:
+                    log.exception("charging history failed")
                 if mirror:
                     result = mirror.sync()
                     if result["uploaded"] or result["deleted"]:

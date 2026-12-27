@@ -32,6 +32,7 @@ export default async function DrivesPage() {
             <th className="px-4 py-3 text-right">Energy</th>
             <th className="px-4 py-3 text-right">Consumption</th>
             <th className="px-4 py-3 text-right">Cost</th>
+            <th className="px-4 py-3 text-right" title="Share of the distance with cruise control, Autosteer or FSD engaged">Autopilot</th>
             <th className="px-4 py-3 text-right">Max speed</th>
             <th className="px-4 py-3 text-right">Outside</th>
           </tr>
@@ -58,6 +59,15 @@ export default async function DrivesPage() {
               <td className="px-4 py-2.5 text-right">{fmt(d.wh_per_km, 0, "Wh/km")}</td>
               <td className="px-4 py-2.5 text-right tabular-nums">
                 <CostValue kwh={d.energy_kwh === null ? null : Number(d.energy_kwh)} currency={CURRENCY} locale={LOCALE_CODE} />
+              </td>
+              <td className="px-4 py-2.5 text-right">
+                {d.autopilot_km && d.distance_km ? (
+                  <span className="text-violet-300" title={fmt(d.autopilot_km, 1, "km")}>
+                    {fmt((Number(d.autopilot_km) / Number(d.distance_km)) * 100, 0, "%")}
+                  </span>
+                ) : (
+                  <span className="text-zinc-600">—</span>
+                )}
               </td>
               <td className="px-4 py-2.5 text-right text-zinc-400">{fmt(d.max_speed_kmh, 0, "km/h")}</td>
               <td className="px-4 py-2.5 text-right text-zinc-400">{fmt(d.avg_outside_temp_c, 0, "°C")}</td>

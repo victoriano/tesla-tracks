@@ -206,3 +206,80 @@ def test_driving_style_events_and_regen():
     assert d["harsh_brake"] == 1
     assert d["sharp_turns"] == 1
     assert d["traction_kwh"] > 0 and d["regen_kwh"] > 0
+
+
+def test_assisted_driving_distance_and_positions():
+    tr = Tracker(VIN)
+    parked_car(tr)
+    tr.step(
+        at(10),
+        {
+            "Gear": "D",
+            "VehicleSpeed": 30.0,
+            "CruiseSetSpeed": 0.0,
+            "SelfDrivingMilesSinceReset": 100.0,
+            "Location.latitude": 40.0,
+            "Location.longitude": -3.7,
+        },
+    )
+    # 10 points without, then 10 with cruise / FSD engaged (0.01° latitude ≈ 1.11 km each)
+    for i in range(1, 21):
+        upd = {"VehicleSpeed": 30.0, "Location.latitude": 40.0 + i * 0.01}
+        if i == 11:
+            upd["CruiseSetSpeed"] = 100.0
+        if i > 11:
+            upd["SelfDrivingMilesSinceReset"] = 100.0 + (i - 11) * 0.69
+        tr.step(at(10 + i * 5), upd)
+    tr.step(at(120), {"VehicleSpeed": 0.0, "Gear": "P", "CruiseSetSpeed": 0.0})
+    tr.finish(at(5000))
+    d = tr.drives[0]
+    assert abs(d["autopilot_km"] - 9 * 1.112) < 0.1
+    assert d["autopilot_min"] > 0
+    assert abs(d["fsd_km"] - 9 * 0.69 * 1.609344) < 0.01
+    flags = [p["autopilot"] for p in tr.positions]
+    assert flags[0] is False and True in flags and flags[-1] is False
+
+
+def test_supercharger_history_flatten():
+    from tesla_tracks.charging import flatten
+
+    session = {
+        "sessionId": 1,
+        "vin": VIN,
+        "siteLocationName": "Demo City - Supercharger",
+        "countryCode": "ES",
+        "chargeStartDateTime": "2026-12-26T13:41:16+01:00",
+        "chargeStopDateTime": "2026-12-26T13:57:35+01:00",
+        "unlatchDateTime": "2026-12-26T13:57:45+01:00",
+        "fees": [
+            {
+                "feeType": "CHARGING",
+                "currencyCode": "EUR",
+                "pricingType": "CREDIT_PARTIAL_PAYMENT",
+                "rateBase": 0.4,
+                "usageBase": 24.24,
+                "usageTier1": 0,
+                "usageTier2": 0,
+                "totalDue": 3.69,
+                "netDue": 3.05,
+                "uom": "kwh",
+                "isPaid": True,
+            },
+            {
+                "feeType": "CONGESTION",
+                "currencyCode": "EUR",
+                "rateBase": 0.5,
+                "usageBase": 0,
+                "totalDue": 0,
+                "netDue": 0,
+                "uom": "min",
+                "isPaid": True,
+            },
+        ],
+    }
+    (row,) = flatten([session])
+    assert row["energy_kwh"] == 24.24
+    assert row["cost"] == 3.69 and row["cost_net"] == 3.05
+    assert row["list_cost"] == 9.7
+    assert row["price_per_kwh"] == 0.4 and row["currency"] == "EUR"
+    assert row["pricing"] == "CREDIT_PARTIAL_PAYMENT" and row["idle_fee"] == 0

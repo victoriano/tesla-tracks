@@ -24,7 +24,10 @@ export default async function DrivePage({ params }: { params: Promise<{ id: stri
     speed: num(p.speed_kmh),
     power: num(p.power_kw),
     soc: num(p.soc),
+    ap: p.autopilot === null || p.autopilot === undefined ? null : Boolean(p.autopilot),
   }));
+  const apKm = num(d.autopilot_km);
+  const fsdKm = num(d.fsd_km);
 
   return (
     <div className="space-y-6">
@@ -45,12 +48,21 @@ export default async function DrivePage({ params }: { params: Promise<{ id: stri
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-6">
+      <div className={`grid grid-cols-2 gap-3 ${apKm ? "md:grid-cols-7" : "md:grid-cols-6"}`}>
         <Stat label="Distance" value={fmt(d.distance_km, 1, "km")} />
         <Stat label="Duration" value={duration(d.duration_min)} hint={`${fmt(d.avg_outside_temp_c, 0, "°C")} outside`} />
         <Stat label="Consumption" value={fmt(d.wh_per_km, 0, "Wh/km")} hint={fmt(d.energy_kwh, 2, "kWh")} />
         <Stat label="Battery" value={`${fmt(d.start_soc, 0)}→${fmt(d.end_soc, 0, "%")}`} />
         <Stat label="Avg / max speed" value={fmt(d.avg_speed_kmh, 0)} hint={fmt(d.max_speed_kmh, 0, "km/h max")} />
+        {apKm ? (
+          <Stat
+            label="Autopilot / FSD"
+            value={fmt(apKm, 1, "km")}
+            hint={`${fmt(d.distance_km ? (apKm / Number(d.distance_km)) * 100 : null, 0, "%")} of the drive${
+              fsdKm ? ` · ${fmt(fsdKm, 1, "km")} FSD` : ""
+            }`}
+          />
+        ) : null}
         <Stat
           label="Cost"
           value={<CostValue kwh={d.energy_kwh === null ? null : Number(d.energy_kwh)} currency={CURRENCY} locale={LOCALE_CODE} />}

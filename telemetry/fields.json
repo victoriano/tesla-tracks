@@ -580,7 +580,10 @@
     "interval_seconds": 60
   },
   "MilesSinceReset": {
-    "interval_seconds": 600
+    "interval_seconds": 60
+  },
+  "SelfDrivingMilesSinceReset": {
+    "interval_seconds": 60
   },
   "GpsAccuracyMeters": {
     "interval_seconds": 5

@@ -11,8 +11,12 @@ import {
 } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import {
+  AP_OFF,
+  AP_ON,
+  hasAutopilot,
   METRICS,
   metricValues,
+  haversineKm,
   nearestIndex,
   robustRange,
   type MetricKey,
@@ -53,8 +57,11 @@ const SERIES: Series[] = [
  * Consecutive samples with the same color bucket are merged into one line.
  */
 const BUCKETS = 24;
-function segmentsGeoJSON(points: TrackPoint[], values: (number | null)[]) {
-  const [lo, hi] = robustRange(values);
+/** Line colour: the heat ramp, or two flat colours for on/off (Autopilot). */
+const apColor = (): ExpressionSpecification => ["case", [">=", ["get", "v"], 0.5], AP_ON, AP_OFF];
+
+function segmentsGeoJSON(points: TrackPoint[], values: (number | null)[], discrete = false) {
+  const [lo, hi] = discrete ? [0, 1] : robustRange(values);
   const norm = (v: number | null) => (v === null ? 0 : Math.min(1, Math.max(0, (v - lo) / (hi - lo || 1))));
   const features: { type: "Feature"; properties: { v: number }; geometry: { type: "LineString"; coordinates: number[][] } }[] = [];
   let run: number[][] = [];
@@ -64,7 +71,8 @@ function segmentsGeoJSON(points: TrackPoint[], values: (number | null)[]) {
     const b = points[i];
     const va = values[i - 1];
     const vb = values[i];
-    const v = va !== null && vb !== null ? (va + vb) / 2 : (vb ?? va);
+    // on/off: a stretch takes the state of its first sample (as the drive totals do)
+    const v = discrete ? (va ?? vb) : va !== null && vb !== null ? (va + vb) / 2 : (vb ?? va);
     const k = Math.round(norm(v) * BUCKETS);
     if (k !== bucket || run.length >= 200) {
       if (run.length > 1) features.push({ type: "Feature", properties: { v: bucket / BUCKETS }, geometry: { type: "LineString", coordinates: run } });
@@ -94,7 +102,19 @@ export default function DriveExplorer({
   const [metric, setMetric] = useState<MetricKey>("speed");
   const [hover, setHover] = useState<number | null>(null);
   const values = useMemo(() => metricValues(points), [points]);
-  const colored = useMemo(() => segmentsGeoJSON(points, values[metric]), [points, values, metric]);
+  const discrete = metric === "autopilot";
+  const colored = useMemo(() => segmentsGeoJSON(points, values[metric], discrete), [points, values, metric, discrete]);
+  const showAp = useMemo(() => hasAutopilot(points), [points]);
+  const apStats = useMemo(() => {
+    let km = 0;
+    let all = 0;
+    for (let i = 1; i < points.length; i++) {
+      const d = haversineKm(points[i - 1], points[i]);
+      all += d;
+      if (points[i - 1].ap) km += d;
+    }
+    return { km, share: all ? km / all : 0 };
+  }, [points]);
 
   const mapDiv = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibre | null>(null);
@@ -180,8 +200,11 @@ export default function DriveExplorer({
     const src = ready ? (mapRef.current?.getSource("segments") as GeoJSONSource | undefined) : undefined;
     if (!src) return;
     src.setData(colored.geojson);
-    mapRef.current?.triggerRepaint();
-  }, [ready, colored]);
+    const map = mapRef.current;
+    map?.setPaintProperty("segments", "line-color", discrete ? apColor() : RAMP_EXPR);
+    map?.setPaintProperty("segments", "line-width", discrete ? ["case", [">=", ["get", "v"], 0.5], 6, 3.5] : ["interpolate", ["linear"], ["get", "v"], 0, 3.5, 1, 6]);
+    map?.triggerRepaint();
+  }, [ready, colored, discrete]);
 
   useEffect(() => {
     const src = ready ? (mapRef.current?.getSource("hover") as GeoJSONSource | undefined) : undefined;
@@ -224,7 +247,7 @@ export default function DriveExplorer({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-900/60 p-0.5 text-sm">
-          {(Object.keys(METRICS) as MetricKey[]).map((k) => (
+          {(Object.keys(METRICS) as MetricKey[]).filter((k) => k !== "autopilot" || showAp).map((k) => (
             <button
               key={k}
               onClick={() => setMetric(k)}
@@ -234,6 +257,18 @@ export default function DriveExplorer({
             </button>
           ))}
         </div>
+        {discrete ? (
+          <div className="flex items-center gap-3 text-xs text-zinc-400">
+            <span className="flex items-center gap-1.5">
+              <span className="h-2 w-5 rounded-full" style={{ background: AP_ON }} />
+              Autopilot / FSD on · {fmt(apStats.km, 1, locale)} km ({fmt(apStats.share * 100, 0, locale)}%)
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="h-2 w-5 rounded-full" style={{ background: AP_OFF }} />
+              Manual
+            </span>
+          </div>
+        ) : (
         <div className="flex items-center gap-2 text-xs text-zinc-400">
           <span>
             {fmt(colored.range[0], m.digits, locale)} {m.unit}
@@ -243,6 +278,7 @@ export default function DriveExplorer({
             {fmt(colored.range[1], m.digits, locale)} {m.unit}
           </span>
         </div>
+        )}
       </div>
 
       <div ref={mapDiv} style={{ height: 440 }} className="w-full overflow-hidden rounded-xl border border-zinc-800" />
@@ -270,6 +306,9 @@ export default function DriveExplorer({
               locale={locale}
             />
           ))}
+          {showAp ? (
+            <ApBand points={points} xPct={xPct} active={discrete} hover={hp ? !!hp.ap : undefined} onSelect={() => setMetric("autopilot")} />
+          ) : null}
           {hp ? (
             <div
               className="pointer-events-none absolute top-0 bottom-0 w-px bg-white/60"
@@ -352,6 +391,56 @@ function ChartRow({
         <path d={area} fill={series.color} opacity={0.08} />
         <path d={d} fill="none" stroke={series.color} strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
       </svg>
+    </div>
+  );
+}
+
+/** On/off strip of assisted driving under the charts. */
+function ApBand({
+  points,
+  xPct,
+  active,
+  hover,
+  onSelect,
+}: {
+  points: TrackPoint[];
+  xPct: (t: number) => number;
+  active: boolean;
+  hover: boolean | undefined;
+  onSelect: () => void;
+}) {
+  const spans: [number, number][] = [];
+  let start: number | null = null;
+  points.forEach((p, i) => {
+    if (p.ap && start === null) start = p.t;
+    if ((!p.ap || i === points.length - 1) && start !== null) {
+      spans.push([start, p.t]);
+      start = null;
+    }
+  });
+  return (
+    <div className="py-2">
+      <div className="mb-1 flex items-baseline justify-between text-xs">
+        <button
+          onClick={onSelect}
+          title="Colour the map by this"
+          className={`${active ? "text-zinc-100" : "text-zinc-500 hover:text-zinc-300"}`}
+        >
+          <span className="mr-1.5 inline-block h-2 w-2 rounded-full" style={{ background: AP_ON }} />
+          Autopilot / FSD
+          {active ? <span className="ml-1.5 text-[10px] text-zinc-500">on map</span> : null}
+        </button>
+        <span className="text-zinc-400">{hover === undefined ? "" : hover ? "engaged" : "manual"}</span>
+      </div>
+      <div className="relative h-3 w-full rounded-sm bg-zinc-800">
+        {spans.map(([a, b]) => (
+          <div
+            key={a}
+            className="absolute top-0 bottom-0 rounded-sm"
+            style={{ left: `${xPct(a)}%`, width: `${Math.max(0.2, xPct(b) - xPct(a))}%`, background: AP_ON }}
+          />
+        ))}
+      </div>
     </div>
   );
 }
