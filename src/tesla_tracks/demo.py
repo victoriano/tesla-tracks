@@ -210,8 +210,8 @@ class Car:
                 engaged = want
             if engaged:
                 self.fsd_mi += ds / 1000 * KM_TO_MI
-            # the car reports the counter every 60 s, only when it changed
-            if elapsed - fsd_sent[0] >= 60 and round(self.fsd_mi, 2) != round(fsd_sent[1], 2):
+            # the car streams the counter in steps of at least one mile (minimum_delta 1)
+            if elapsed - fsd_sent[0] >= 10 and self.fsd_mi - fsd_sent[1] >= 1:
                 fsd_sent = (elapsed, self.fsd_mi)
                 self.emit(t, SelfDrivingMilesSinceReset=round(self.fsd_mi, 2))
             if elapsed in tire_marks:

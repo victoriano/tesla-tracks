@@ -12,8 +12,9 @@ Drive detection
               or the last moving moment if the stream goes silent for more than GAP.
 Assisted driving
     Fleet Telemetry has no engaged/disengaged signal. SelfDrivingMilesSinceReset (firmware
-    2025.44.25.5+) counts FSD (Supervised) miles and is sent every FSD_INTERVAL while it grows,
-    so each increase marks the stretch driven since the previous report (at most FSD_WINDOW) as FSD.
+    2025.44.25.5+) counts FSD (Supervised) miles. Tesla only streams it in steps of at least one
+    mile, so each increase of N miles marks the last N miles of the GPS track (back to the
+    previous report at most) as FSD. Stretches shorter than a mile are not seen until the next step.
     CruiseSetSpeed is not usable: it is non-zero whenever the car is in D (it follows the speed
     limit), engaged or not (verified on a Model 3 Highland, firmware 2026.38).
     Autosteer / Traffic-Aware Cruise Control alone cannot be detected.
@@ -43,7 +44,6 @@ HARSH_BRAKE = -3.0
 SHARP_TURN = 3.0
 FAST_KMH = 120.0
 GAP = timedelta(minutes=10)
-FSD_WINDOW = timedelta(seconds=65)  # SelfDrivingMilesSinceReset is configured every 60 s
 CHARGE_GAP = timedelta(minutes=30)
 
 # Fleet Telemetry reports distances in miles and speeds in mph regardless of the car's display units.
@@ -396,11 +396,15 @@ class Tracker:
         grew = d.fsd_prev is not None and fsd > d.fsd_prev[1]
         if grew:
             d.fsd_miles = (d.fsd_miles or 0.0) + fsd - d.fsd_prev[1]
-            since = max(d.fsd_prev[0], ts - FSD_WINDOW)
+            # walk back along the track until it covers the miles FSD just added
+            left, nxt = (fsd - d.fsd_prev[1]) * MILES_TO_KM, None
             for p in reversed(self.positions[d.pos_start :]):
-                if p["ts"] < since:
+                if p["ts"] < d.fsd_prev[0] or left <= 0:
                     break
+                if nxt is not None:
+                    left -= haversine_km(p["lat"], p["lon"], nxt["lat"], nxt["lon"])
                 p["autopilot"] = True
+                nxt = p
         elif d.fsd_miles is None:
             d.fsd_miles = 0.0  # the car reports the counter, so FSD use is known (zero so far)
         d.fsd_prev = (ts, fsd)  # a drop means the trip meter was reset: restart from it

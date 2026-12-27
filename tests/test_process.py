@@ -222,12 +222,12 @@ def test_assisted_driving_distance_and_positions():
             "Location.longitude": -3.7,
         },
     )
-    # a point every 10 s (0.01° latitude ≈ 1.11 km); FSD drives from ~60 s to 240 s, so the
-    # counter (sent every 60 s while it grows) reports at 120, 180 and 240 s
-    fsd = {120: 100.5, 180: 101.0, 240: 101.5}
+    # a point every 10 s, 0.004° latitude ≈ 0.445 km apart. FSD drives from ~60 s to 240 s
+    # (≈ 8 km); the counter is only streamed in 1-mile steps
+    fsd = {100: 101.0, 140: 102.0, 170: 103.0, 210: 104.0, 240: 105.0}
     for i in range(1, 31):
         t = 10 + i * 10
-        upd = {"VehicleSpeed": 30.0, "Location.latitude": 40.0 + i * 0.01}
+        upd = {"VehicleSpeed": 30.0, "Location.latitude": 40.0 + i * 0.004}
         if t in fsd:
             upd["SelfDrivingMilesSinceReset"] = fsd[t]
         tr.step(at(t), upd)
@@ -235,10 +235,9 @@ def test_assisted_driving_distance_and_positions():
     tr.finish(at(5000))
     d = tr.drives[0]
     flags = {p["ts"]: p["autopilot"] for p in tr.positions}
-    assert not flags[at(50)] and flags[at(60)] and flags[at(240)] and not flags[at(250)]
-    assert abs(d["autopilot_km"] - 18 * 1.112) < 0.1
-    assert abs(d["autopilot_min"] - 3.0) < 0.01
-    assert abs(d["fsd_km"] - 1.5 * 1.609344) < 0.01
+    assert not flags[at(40)] and flags[at(70)] and flags[at(240)] and not flags[at(250)]
+    assert abs(d["autopilot_km"] - 18 * 0.445) < 0.6
+    assert abs(d["fsd_km"] - 5 * 1.609344) < 0.01
 
 
 def test_no_fsd_counter_means_unknown():
