@@ -95,6 +95,7 @@ class Car:
         self.rnd = rnd
         self.energy = CAPACITY_KWH * 0.72
         self.odo_mi = 8000.0
+        self.fsd_mi = 1200.0  # SelfDrivingMilesSinceReset
         self.lat, self.lon = home
         self.rows: list[dict] = []
         # cold tire pressures at 20 °C (bar); the rear right one has a slow leak
@@ -153,8 +154,9 @@ class Car:
         traffic = self.rnd.uniform(0.88, 1.15)  # how free-flowing the roads are today
         wave = traffic
         cruise = 0.0
-        uses_ap = self.rnd.random() < st.get("autopilot", 0.5)  # engages Autopilot on fast roads today?
-        set_speed = 0.0
+        uses_ap = self.rnd.random() < st.get("autopilot", 0.5)  # engages FSD on fast roads today?
+        engaged = False
+        fsd_sent = (-60.0, self.fsd_mi)
         last_heading = round(_bearing(pts[0], pts[min(1, len(pts) - 1)]), 0)
         self.emit(t, Gear="D", SentryMode="Off", Locked=1.0, OutsideTemp=round(outside_c, 1), InsideTemp=21.0)
         self.emit_tires(t, outside_c)
@@ -203,10 +205,15 @@ class Car:
             s = min(total, s + ds)
             v = v_new
             elapsed += STEP_S
-            want = round(seg_speed * 3.6 / 5) * 5 if uses_ap and not urban and v * 3.6 > 55 else 0.0
-            if want != set_speed and (want == 0.0 or self.rnd.random() < 0.15):  # engaging takes a moment
-                set_speed = want
-                self.emit(t, CruiseSetSpeed=float(set_speed))
+            want = uses_ap and not urban and v * 3.6 > 55
+            if want != engaged and (not want or self.rnd.random() < 0.15):  # engaging takes a moment
+                engaged = want
+            if engaged:
+                self.fsd_mi += ds / 1000 * KM_TO_MI
+            # the car reports the counter every 60 s, only when it changed
+            if elapsed - fsd_sent[0] >= 60 and round(self.fsd_mi, 2) != round(fsd_sent[1], 2):
+                fsd_sent = (elapsed, self.fsd_mi)
+                self.emit(t, SelfDrivingMilesSinceReset=round(self.fsd_mi, 2))
             if elapsed in tire_marks:
                 self.emit_tires(t, outside_c, warm=tire_marks[elapsed])
             t += timedelta(seconds=STEP_S)
@@ -231,7 +238,7 @@ class Car:
                 **{"Location.latitude": round(lat, 6), "Location.longitude": round(lon, 6)},
             )
         t += timedelta(seconds=4)
-        self.emit(t, VehicleSpeed=0.0, Gear="P", CruiseSetSpeed=0.0)
+        self.emit(t, VehicleSpeed=0.0, Gear="P", SelfDrivingMilesSinceReset=round(self.fsd_mi, 2))
         # parked away from home: lock and arm Sentry Mode
         away = route.get("to") != "home"
         self.emit(t + timedelta(seconds=40), Locked=1.0, SentryMode="Armed" if away else "Off")

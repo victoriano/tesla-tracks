@@ -11,10 +11,12 @@ Drive detection
               (shorter stops, e.g. traffic lights or dropping someone off, stay in the same drive),
               or the last moving moment if the stream goes silent for more than GAP.
 Assisted driving
-    on      = CruiseSetSpeed > 0: the car only has a set speed while Traffic-Aware Cruise Control,
-              Autosteer or FSD (Supervised) is engaged, and reports 0 as soon as it is disengaged.
-              The three cannot be told apart from it; SelfDrivingMilesSinceReset (newer firmware)
-              counts FSD (Supervised) miles only.
+    Fleet Telemetry has no engaged/disengaged signal. SelfDrivingMilesSinceReset (firmware
+    2025.44.25.5+) counts FSD (Supervised) miles and is sent every FSD_INTERVAL while it grows,
+    so each increase marks the stretch driven since the previous report (at most FSD_WINDOW) as FSD.
+    CruiseSetSpeed is not usable: it is non-zero whenever the car is in D (it follows the speed
+    limit), engaged or not (verified on a Model 3 Highland, firmware 2026.38).
+    Autosteer / Traffic-Aware Cruise Control alone cannot be detected.
 Charge detection
     start   = DetailedChargeState becomes Starting/Charging
     end     = it becomes Complete/Stopped/Disconnected/NoPower, or the stream goes silent for CHARGE_GAP.
@@ -22,6 +24,7 @@ Charge detection
 
 from __future__ import annotations
 
+import itertools
 import math
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -40,6 +43,7 @@ HARSH_BRAKE = -3.0
 SHARP_TURN = 3.0
 FAST_KMH = 120.0
 GAP = timedelta(minutes=10)
+FSD_WINDOW = timedelta(seconds=65)  # SelfDrivingMilesSinceReset is configured every 60 s
 CHARGE_GAP = timedelta(minutes=30)
 
 # Fleet Telemetry reports distances in miles and speeds in mph regardless of the car's display units.
@@ -73,7 +77,6 @@ FIELDS = [
     "FastChargerPresent",
     "FastChargerType",
     "ChargeLimitSoc",
-    "CruiseSetSpeed",
     "SelfDrivingMilesSinceReset",
     "TpmsPressureFl",
     "TpmsPressureFr",
@@ -124,7 +127,7 @@ DRIVE_SCHEMA = pa.schema(
         ("regen_kwh", pa.float64()),
         ("fast_min", pa.float64()),
         ("moving_min", pa.float64()),
-        ("autopilot_km", pa.float64()),  # distance with cruise / Autosteer / FSD engaged
+        ("autopilot_km", pa.float64()),  # distance on FSD (Supervised), along the GPS track
         ("autopilot_min", pa.float64()),
         ("fsd_km", pa.float64()),  # FSD (Supervised) only, from SelfDrivingMilesSinceReset (None if not sent)
     ]
@@ -220,10 +223,6 @@ def _power_kw(s: dict):
     return None if v is None or i is None else -v * i / 1000.0
 
 
-def _assisted(s: dict) -> bool:
-    return (_num(s.get("CruiseSetSpeed")) or 0.0) > 0
-
-
 def _is_moving(s: dict) -> bool:
     return s.get("Gear") in MOVING_GEARS or (_num(s.get("VehicleSpeed")) or 0.0) > 0.5
 
@@ -251,11 +250,9 @@ class _Drive:
     regen_kwh: float = 0.0
     fast_s: float = 0.0
     moving_s: float = 0.0
-    ap_km: float = 0.0
-    ap_s: float = 0.0
-    fsd_prev: float | None = None  # last SelfDrivingMilesSinceReset value
+    pos_start: int = 0  # index of this drive's first row in Tracker.positions
+    fsd_prev: tuple | None = None  # (ts, last SelfDrivingMilesSinceReset value)
     fsd_miles: float | None = None
-    last_assisted: bool = False
 
 
 @dataclass
@@ -290,7 +287,7 @@ class Tracker:
     # -- drives -------------------------------------------------------------------------------
     def _open_drive(self, ts: datetime) -> None:
         s = self.state
-        self.drive = _Drive(start_ts=ts, start=dict(s), last_moving_ts=ts)
+        self.drive = _Drive(start_ts=ts, start=dict(s), last_moving_ts=ts, pos_start=len(self.positions))
         self.park_since = None
 
     def _close_drive(self, end_ts: datetime, end: dict, in_progress: bool = False) -> None:
@@ -301,6 +298,12 @@ class Tracker:
         e0, e1 = _num(a.get("EnergyRemaining")), _num(end.get("EnergyRemaining"))
         energy = e0 - e1 if e0 is not None and e1 is not None else None
         minutes = (end_ts - d.start_ts).total_seconds() / 60.0
+        ap_km = ap_s = 0.0
+        pts = self.positions[d.pos_start :]
+        for p, q in itertools.pairwise(pts):
+            if p["autopilot"] and q["autopilot"]:
+                ap_km += haversine_km(p["lat"], p["lon"], q["lat"], q["lon"])
+                ap_s += (q["ts"] - p["ts"]).total_seconds()
         self.drives.append(
             {
                 "drive_id": f"{self.vin[-6:]}-{int(d.start_ts.timestamp())}",
@@ -332,8 +335,8 @@ class Tracker:
                 "regen_kwh": round(d.regen_kwh, 3),
                 "fast_min": round(d.fast_s / 60, 2),
                 "moving_min": round(d.moving_s / 60, 2),
-                "autopilot_km": round(d.ap_km, 3),
-                "autopilot_min": round(d.ap_s / 60, 2),
+                "autopilot_km": round(ap_km, 3) if d.fsd_miles is not None else None,
+                "autopilot_min": round(ap_s / 60, 2) if d.fsd_miles is not None else None,
                 "fsd_km": round(d.fsd_miles * MILES_TO_KM, 3) if d.fsd_miles is not None else None,
             }
         )
@@ -360,8 +363,6 @@ class Tracker:
                         d.fast_s += dt
                     if v > 0.5:
                         d.moving_s += dt
-                        if _assisted(s):
-                            d.ap_s += dt
             d.prev_speed = (ts, v)
         if "GpsHeading" in updates and _num(s.get("GpsHeading")) is not None:
             v = (_num(s.get("VehicleSpeed")) or 0.0) * SPEED_TO_KMH / 3.6
@@ -386,15 +387,31 @@ class Tracker:
                     d.regen_kwh += -p * dt / 3600
             d.prev_power_ts = ts
 
-    def _track_drive_point(self, ts: datetime) -> None:
+    def _track_fsd(self, ts: datetime) -> bool:
+        """Add FSD miles; True if the counter grew, i.e. FSD drove since the previous report."""
+        d = self.drive
+        fsd = _num(self.state.get("SelfDrivingMilesSinceReset"))
+        if fsd is None:
+            return False
+        grew = d.fsd_prev is not None and fsd > d.fsd_prev[1]
+        if grew:
+            d.fsd_miles = (d.fsd_miles or 0.0) + fsd - d.fsd_prev[1]
+            since = max(d.fsd_prev[0], ts - FSD_WINDOW)
+            for p in reversed(self.positions[d.pos_start :]):
+                if p["ts"] < since:
+                    break
+                p["autopilot"] = True
+        elif d.fsd_miles is None:
+            d.fsd_miles = 0.0  # the car reports the counter, so FSD use is known (zero so far)
+        d.fsd_prev = (ts, fsd)  # a drop means the trip meter was reset: restart from it
+        return grew
+
+    def _track_drive_point(self, ts: datetime, updates: dict) -> None:
         s, d = self.state, self.drive
-        fsd = _num(s.get("SelfDrivingMilesSinceReset"))
-        if fsd is not None:
-            if d.fsd_prev is not None and fsd >= d.fsd_prev:  # a drop means the trip meter was reset
-                d.fsd_miles = (d.fsd_miles or 0.0) + fsd - d.fsd_prev
-            elif d.fsd_miles is None:
-                d.fsd_miles = 0.0
-            d.fsd_prev = fsd
+        if d.fsd_prev is None and _num(s.get("SelfDrivingMilesSinceReset")) is not None:
+            d.fsd_prev = (ts, _num(s["SelfDrivingMilesSinceReset"]))  # value carried in from before the drive
+            d.fsd_miles = 0.0
+        fsd_grew = "SelfDrivingMilesSinceReset" in updates and self._track_fsd(ts)
         speed = _scaled(_num(s.get("VehicleSpeed")), SPEED_TO_KMH)
         if speed is not None:
             d.max_speed = max(d.max_speed, speed)
@@ -406,9 +423,6 @@ class Tracker:
         if d.last_latlon and d.last_latlon != (lat, lon):
             step = haversine_km(*d.last_latlon, lat, lon)
             d.path_km += step
-            if d.last_assisted:
-                d.ap_km += step
-        d.last_assisted = _assisted(s)
         d.last_latlon = (lat, lon)
         self.positions.append(
             {
@@ -423,7 +437,7 @@ class Tracker:
                 "soc": _soc(s),
                 "odometer_km": _scaled(_num(s.get("Odometer")), ODOMETER_TO_KM),
                 "outside_temp_c": _num(s.get("OutsideTemp")),
-                "autopilot": _assisted(s),
+                "autopilot": fsd_grew,
             }
         )
 
@@ -492,7 +506,6 @@ class Tracker:
                 # Motion fields are only sent on change; after a silence they are stale.
                 self.state.pop("Gear", None)
                 self.state.pop("VehicleSpeed", None)
-                self.state.pop("CruiseSetSpeed", None)
 
         if self.drive and self.park_since and ts - self.park_since >= PARK_END:
             self._close_drive(self.park_since, self.park_state)
@@ -511,7 +524,7 @@ class Tracker:
             elif self.park_since is None:
                 self.park_since = ts
                 self.park_state = dict(self.state)
-            self._track_drive_point(ts)
+            self._track_drive_point(ts, updates)
 
         cs = self.state.get("DetailedChargeState")
         if self.charge is None and cs in CHARGING_STATES:

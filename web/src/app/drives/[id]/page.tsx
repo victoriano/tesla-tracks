@@ -27,7 +27,6 @@ export default async function DrivePage({ params }: { params: Promise<{ id: stri
     ap: p.autopilot === null || p.autopilot === undefined ? null : Boolean(p.autopilot),
   }));
   const apKm = num(d.autopilot_km);
-  const fsdKm = num(d.fsd_km);
 
   return (
     <div className="space-y-6">
@@ -56,11 +55,9 @@ export default async function DrivePage({ params }: { params: Promise<{ id: stri
         <Stat label="Avg / max speed" value={fmt(d.avg_speed_kmh, 0)} hint={fmt(d.max_speed_kmh, 0, "km/h max")} />
         {apKm ? (
           <Stat
-            label="Autopilot / FSD"
+            label="FSD (Supervised)"
             value={fmt(apKm, 1, "km")}
-            hint={`${fmt(d.distance_km ? (apKm / Number(d.distance_km)) * 100 : null, 0, "%")} of the drive${
-              fsdKm ? ` · ${fmt(fsdKm, 1, "km")} FSD` : ""
-            }`}
+            hint={`${fmt(d.distance_km ? (apKm / Number(d.distance_km)) * 100 : null, 0, "%")} of the drive`}
           />
         ) : null}
         <Stat

@@ -216,28 +216,39 @@ def test_assisted_driving_distance_and_positions():
         {
             "Gear": "D",
             "VehicleSpeed": 30.0,
-            "CruiseSetSpeed": 0.0,
+            "CruiseSetSpeed": 50.0,  # non-zero in D whether engaged or not: must be ignored
             "SelfDrivingMilesSinceReset": 100.0,
             "Location.latitude": 40.0,
             "Location.longitude": -3.7,
         },
     )
-    # 10 points without, then 10 with cruise / FSD engaged (0.01° latitude ≈ 1.11 km each)
-    for i in range(1, 21):
+    # a point every 10 s (0.01° latitude ≈ 1.11 km); FSD drives from ~60 s to 240 s, so the
+    # counter (sent every 60 s while it grows) reports at 120, 180 and 240 s
+    fsd = {120: 100.5, 180: 101.0, 240: 101.5}
+    for i in range(1, 31):
+        t = 10 + i * 10
         upd = {"VehicleSpeed": 30.0, "Location.latitude": 40.0 + i * 0.01}
-        if i == 11:
-            upd["CruiseSetSpeed"] = 100.0
-        if i > 11:
-            upd["SelfDrivingMilesSinceReset"] = 100.0 + (i - 11) * 0.69
-        tr.step(at(10 + i * 5), upd)
-    tr.step(at(120), {"VehicleSpeed": 0.0, "Gear": "P", "CruiseSetSpeed": 0.0})
+        if t in fsd:
+            upd["SelfDrivingMilesSinceReset"] = fsd[t]
+        tr.step(at(t), upd)
+    tr.step(at(320), {"VehicleSpeed": 0.0, "Gear": "P"})
     tr.finish(at(5000))
     d = tr.drives[0]
-    assert abs(d["autopilot_km"] - 9 * 1.112) < 0.1
-    assert d["autopilot_min"] > 0
-    assert abs(d["fsd_km"] - 9 * 0.69 * 1.609344) < 0.01
-    flags = [p["autopilot"] for p in tr.positions]
-    assert flags[0] is False and True in flags and flags[-1] is False
+    flags = {p["ts"]: p["autopilot"] for p in tr.positions}
+    assert not flags[at(50)] and flags[at(60)] and flags[at(240)] and not flags[at(250)]
+    assert abs(d["autopilot_km"] - 18 * 1.112) < 0.1
+    assert abs(d["autopilot_min"] - 3.0) < 0.01
+    assert abs(d["fsd_km"] - 1.5 * 1.609344) < 0.01
+
+
+def test_no_fsd_counter_means_unknown():
+    tr = Tracker(VIN)
+    parked_car(tr)
+    tr.step(at(10), {"Gear": "D", "VehicleSpeed": 30.0, "Location.latitude": 40.0, "Location.longitude": -3.7})
+    tr.step(at(20), {"VehicleSpeed": 30.0, "Location.latitude": 40.01})
+    tr.step(at(30), {"VehicleSpeed": 0.0, "Gear": "P"})
+    tr.finish(at(5000))
+    assert tr.drives[0]["autopilot_km"] is None and tr.drives[0]["fsd_km"] is None
 
 
 def test_supercharger_history_flatten():

@@ -16,7 +16,7 @@ export const METRICS: Record<MetricKey, { label: string; unit: string; digits: n
   speed: { label: "Speed", unit: "km/h", digits: 0, color: "#38bdf8" },
   power: { label: "Power", unit: "kW", digits: 1, color: "#fbbf24" },
   drain: { label: "Battery drain", unit: "%/km", digits: 2, color: "#34d399" },
-  autopilot: { label: "Autopilot", unit: "", digits: 0, color: "#a78bfa" },
+  autopilot: { label: "FSD", unit: "", digits: 0, color: "#a78bfa" },
 };
 
 /** Map colour for stretches with / without assisted driving. */

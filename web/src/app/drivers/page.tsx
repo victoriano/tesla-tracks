@@ -61,11 +61,11 @@ const METRICS: Metric[] = [
   { label: "Energy recovered (regen)", get: (s) => (s.regenShare === null ? null : s.regenShare * 100), show: (v) => fmt(v, 0, "%"), better: "high", help: "Energy returned by regenerative braking / energy used to accelerate and cruise" },
   { label: "Time above 120 km/h", get: (s) => (s.fastShare === null ? null : s.fastShare * 100), show: (v) => fmt(v, 0, "%"), better: "low", help: "Share of moving time" },
   {
-    label: "Autopilot / FSD",
+    label: "FSD (Supervised)",
     get: (s) => (s.apShare === null ? null : s.apShare * 100),
     show: (v) => fmt(v, 0, "%"),
     better: null,
-    help: "Share of the distance with cruise control, Autosteer or FSD (Supervised) engaged",
+    help: "Share of the distance driven by FSD (Supervised), from the car's self-driving mileage counter",
   },
 ];
 

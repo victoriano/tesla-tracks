@@ -261,7 +261,7 @@ export default function DriveExplorer({
           <div className="flex items-center gap-3 text-xs text-zinc-400">
             <span className="flex items-center gap-1.5">
               <span className="h-2 w-5 rounded-full" style={{ background: AP_ON }} />
-              Autopilot / FSD on · {fmt(apStats.km, 1, locale)} km ({fmt(apStats.share * 100, 0, locale)}%)
+              FSD on · {fmt(apStats.km, 1, locale)} km ({fmt(apStats.share * 100, 0, locale)}%)
             </span>
             <span className="flex items-center gap-1.5">
               <span className="h-2 w-5 rounded-full" style={{ background: AP_OFF }} />
@@ -427,7 +427,7 @@ function ApBand({
           className={`${active ? "text-zinc-100" : "text-zinc-500 hover:text-zinc-300"}`}
         >
           <span className="mr-1.5 inline-block h-2 w-2 rounded-full" style={{ background: AP_ON }} />
-          Autopilot / FSD
+          FSD (Supervised)
           {active ? <span className="ml-1.5 text-[10px] text-zinc-500">on map</span> : null}
         </button>
         <span className="text-zinc-400">{hover === undefined ? "" : hover ? "engaged" : "manual"}</span>

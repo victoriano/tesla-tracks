@@ -32,7 +32,7 @@ export default async function DrivesPage() {
             <th className="px-4 py-3 text-right">Energy</th>
             <th className="px-4 py-3 text-right">Consumption</th>
             <th className="px-4 py-3 text-right">Cost</th>
-            <th className="px-4 py-3 text-right" title="Share of the distance with cruise control, Autosteer or FSD engaged">Autopilot</th>
+            <th className="px-4 py-3 text-right" title="Share of the distance driven by FSD (Supervised)">FSD</th>
             <th className="px-4 py-3 text-right">Max speed</th>
             <th className="px-4 py-3 text-right">Outside</th>
           </tr>
