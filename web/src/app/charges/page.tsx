@@ -15,6 +15,13 @@ function added(c: Charge): { kwh: number | null; billed: boolean } {
   return { kwh: car, billed: false };
 }
 
+/** Average charging speed: energy added over the session's length. */
+function avgKw(c: Charge): number | null {
+  const kwh = added(c).kwh;
+  const min = num(c.duration_min);
+  return kwh !== null && min ? kwh / (min / 60) : null;
+}
+
 /** What the session really cost per kWh after credits, next to Tesla's posted rate. */
 function perKwh(c: Charge): { paid: number | null; rate: number | null } {
   const kwh = num(c.billed_kwh);
@@ -70,6 +77,7 @@ export default async function ChargesPage() {
               <th className="px-4 py-3 text-right">Duration</th>
               <th className="px-4 py-3 text-right">Battery</th>
               <th className="px-4 py-3 text-right">Added</th>
+              <th className="px-4 py-3 text-right">Avg power</th>
               <th className="px-4 py-3 text-right">Max power</th>
               <th className="px-4 py-3 text-right">Cost</th>
               <th className="px-4 py-3 text-right">Per kWh</th>
@@ -93,6 +101,9 @@ export default async function ChargesPage() {
                 <td className="px-4 py-2.5 text-right" title={added(c).billed ? "Energy billed by Tesla" : undefined}>
                   {fmt(added(c).kwh, 1, "kWh")}
                   {added(c).billed ? <span className="ml-1 text-[10px] text-zinc-500">billed</span> : null}
+                </td>
+                <td className="px-4 py-2.5 text-right" title="Energy added ÷ session duration">
+                  {fmt(avgKw(c), avgKw(c) !== null && avgKw(c)! < 20 ? 1 : 0, "kW")}
                 </td>
                 <td className="px-4 py-2.5 text-right text-zinc-400">{fmt(c.max_power_kw, 0, "kW")}</td>
                 <td
