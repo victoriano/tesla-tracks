@@ -15,6 +15,13 @@ function added(c: Charge): { kwh: number | null; billed: boolean } {
   return { kwh: car, billed: false };
 }
 
+/** What the session really cost per kWh after credits, next to Tesla's posted rate. */
+function perKwh(c: Charge): { paid: number | null; rate: number | null } {
+  const kwh = num(c.billed_kwh);
+  const cost = num(c.cost);
+  return { paid: cost !== null && kwh ? cost / kwh : null, rate: num(c.price_per_kwh) };
+}
+
 const PRICING: Record<string, string> = {
   CREDIT: "free (credits)",
   CREDIT_PARTIAL_PAYMENT: "part credits",
@@ -65,6 +72,7 @@ export default async function ChargesPage() {
               <th className="px-4 py-3 text-right">Added</th>
               <th className="px-4 py-3 text-right">Max power</th>
               <th className="px-4 py-3 text-right">Cost</th>
+              <th className="px-4 py-3 text-right">Per kWh</th>
               <th className="px-4 py-3">Location</th>
             </tr>
           </thead>
@@ -103,10 +111,25 @@ export default async function ChargesPage() {
                           {PRICING[c.pricing]}
                           {num(c.list_cost) && num(c.list_cost)! > num(c.cost)! ? ` · was ${money(c.list_cost, c.currency)}` : ""}
                         </div>
-                      ) : (
-                        <div className="text-[11px] text-zinc-500">{money(c.price_per_kwh, c.currency, 2)}/kWh</div>
-                      )}
+                      ) : null}
                     </>
+                  ) : (
+                    <span className="text-zinc-600">—</span>
+                  )}
+                </td>
+                <td
+                  className="px-4 py-2.5 text-right tabular-nums"
+                  title={c.cost !== null ? "Paid per kWh after credits · Tesla's posted rate below" : undefined}
+                >
+                  {perKwh(c).paid !== null ? (
+                    <>
+                      {money(perKwh(c).paid, c.currency, 3)}
+                      {perKwh(c).rate !== null && Math.abs(perKwh(c).rate! - perKwh(c).paid!) > 0.0005 ? (
+                        <div className="text-[11px] text-zinc-500">rate {money(perKwh(c).rate, c.currency, 2)}</div>
+                      ) : null}
+                    </>
+                  ) : perKwh(c).rate !== null ? (
+                    <span className="text-zinc-400">{money(perKwh(c).rate, c.currency, 2)}</span>
                   ) : (
                     <span className="text-zinc-600">—</span>
                   )}
