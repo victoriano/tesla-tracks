@@ -27,7 +27,7 @@ from .storage import write_parquet_atomic
 
 log = logging.getLogger("tesla_tracks.charging")
 
-REFRESH_SECONDS = 24 * 3600  # each call is a billed Fleet API data request
+REFRESH_SECONDS = 30 * 60  # charging_history does not show up as billed usage in the developer dashboard
 PAGE_SIZE = 50
 
 SESSION_SCHEMA = pa.schema(
